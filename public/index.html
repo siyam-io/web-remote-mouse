@@ -81,8 +81,8 @@
             </svg>
           </button>
 
-          <!-- Voice Dictation / Mic Button (🎙️) -->
-          <button id="mic-toggle-btn" class="icon-btn mic-btn" aria-label="Voice Dictation" title="Voice to Text Typing (Mic)">
+          <!-- Wireless PC Mic / Direct Voice Button (🎙️) -->
+          <button id="mic-toggle-btn" class="icon-btn mic-btn" aria-label="Wireless PC Mic" title="Live PC Mic (Antigravity Direct Voice)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -136,22 +136,23 @@
       </div>
     </header>
 
-    <!-- Floating Live Mic & Voice Typing Overlay Banner -->
+    <!-- Floating Live Mic & Direct Voice Overlay Banner -->
     <div id="speech-overlay" class="speech-overlay">
       <div class="speech-status-group">
         <div class="speech-recording-dot"></div>
         <div class="speech-text-wrap">
-          <span id="speech-mode-badge" class="speech-mode-badge">VOICE TYPING</span>
-          <span id="speech-text" class="speech-text">Listening... Speak now</span>
-          <div id="mic-level-container" class="mic-level-container" style="display: none;">
+          <span id="speech-mode-badge" class="speech-mode-badge">🎙️ DIRECT PC MIC (ANTIGRAVITY)</span>
+          <span id="speech-text" class="speech-text">Streaming live voice to PC & Antigravity...</span>
+          <div id="mic-level-container" class="mic-level-container">
             <div id="mic-level-bar" class="mic-level-bar"></div>
           </div>
         </div>
       </div>
       <div class="speech-actions">
+        <button id="speech-winh-btn" class="speech-enter-btn" type="button" title="Trigger Windows Voice Typing (Win + H)" style="background: rgba(56, 189, 248, 0.2); border-color: #38bdf8; color: #38bdf8;">Win + H</button>
         <button id="speech-enter-btn" class="speech-enter-btn" type="button" title="Send / Press Enter on PC">↵ Enter</button>
-        <button id="mic-mode-toggle" class="mic-mode-toggle" type="button" title="Switch between Voice Typing and Live PC Mic">Mode: Type</button>
-        <button id="speech-lang-btn" class="speech-lang-btn" type="button" title="Switch Voice Language">EN</button>
+        <button id="mic-mode-toggle" class="mic-mode-toggle" type="button" title="Switch between Live PC Mic and Voice Typing">Mode: Direct</button>
+        <button id="speech-lang-btn" class="speech-lang-btn" type="button" title="Switch Voice Language" style="display: none;">EN</button>
         <button id="speech-close-btn" class="speech-close-btn" type="button" aria-label="Stop Mic">✕</button>
       </div>
     </div>
@@ -402,6 +403,20 @@
           </label>
         </div>
 
+        <!-- Wi-Fi Auto-Discovery & PC Reconnect -->
+        <div class="setting-item" style="border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 14px; margin-top: 8px;">
+          <div class="setting-label-row">
+            <span class="setting-title">📶 Wi-Fi Subnet Auto-Connect</span>
+            <span id="wifi-current-ip" class="setting-val-badge">Auto</span>
+          </div>
+          <p style="font-size: 11px; color: var(--text-muted); margin: 6px 0 10px 0; line-height: 1.4;">
+            If PC IP changed on your Wi-Fi, this automatically scans sub-IPs and auto-starts the app.
+          </p>
+          <button id="btn-scan-wifi" class="btn-reset" type="button" style="background: rgba(56, 189, 248, 0.12); border-color: #38bdf8; color: #38bdf8; font-weight: 600;">
+            🔍 Scan Wi-Fi Sub-IPs Now
+          </button>
+        </div>
+
         <!-- Reset Button -->
         <button id="btn-reset-settings" class="btn-reset" type="button">Reset to Defaults</button>
       </div>
@@ -417,14 +432,27 @@
         <button id="kb-close-btn" class="panel-close-btn" type="button" aria-label="Close Keyboard">✕</button>
       </div>
 
-      <!-- Invisible Proxy Input for Native Mobile Keyboard Streaming -->
-      <input type="text" id="live-type-input" class="kb-proxy-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Type here">
-
-      <!-- Interactive Tap Area to Bring Up Mobile Soft Keyboard -->
-      <button id="btn-open-ime" class="kb-type-prompt-btn" type="button">
-        <span class="kb-prompt-icon">⌨️</span>
-        <span class="kb-prompt-text">Tap to open phone keyboard & type</span>
-      </button>
+      <!-- Live Typing & Preview Input Field (Shows what is being typed above mobile keyboard) -->
+      <div class="kb-live-box">
+        <div class="kb-input-row">
+          <input 
+            type="text" 
+            id="live-type-input" 
+            class="kb-live-input" 
+            placeholder="Type here to stream to PC..." 
+            autocomplete="off" 
+            autocorrect="off" 
+            autocapitalize="off" 
+            spellcheck="false" 
+            aria-label="Type here"
+          />
+          <button id="btn-clear-type" class="kb-clear-btn" type="button" title="Clear text">✕</button>
+        </div>
+        <div class="kb-live-bar">
+          <span id="kb-live-hint">⌨️ Tap to type • Synced with PC</span>
+          <span id="kb-char-count">0 chars</span>
+        </div>
+      </div>
 
       <!-- Quick Action Keys -->
       <div class="kb-actions-grid">
@@ -493,13 +521,16 @@
           <button id="menu-cam-btn" class="menu-action-btn" type="button">Start</button>
         </div>
 
-        <!-- 3. Voice Typing / Mic -->
+        <!-- 3. Voice / PC Mic -->
         <div class="menu-card" id="card-mic">
           <div class="menu-card-left">
             <div class="menu-card-icon icon-mic">🎙️</div>
             <div class="menu-card-info">
-              <div class="menu-card-title">Voice Typing (Mic)</div>
-              <div class="menu-card-desc">Speak into phone to type text on PC</div>
+              <div class="menu-card-title">Live PC Mic (Antigravity Voice)</div>
+              <div class="menu-card-desc">Stream phone mic directly to PC & Antigravity</div>
+              <div id="menu-mic-meter" class="menu-mic-meter" style="display: none;">
+                <div id="menu-mic-bar" class="menu-mic-bar"></div>
+              </div>
             </div>
           </div>
           <button id="menu-mic-btn" class="menu-action-btn" type="button">Start</button>

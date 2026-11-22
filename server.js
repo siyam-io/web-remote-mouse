@@ -36,13 +36,11 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const selfsigned = require('selfsigned');
 const dgram = require('dgram');
+const next = require('next');
 
-const udpAudioSocket = dgram.createSocket('udp4');
-const AUDIO_PORT = 50005;
-
-udpAudioSocket.on('error', (err) => {
-  console.warn('[UDP Audio Socket Warning]', err.message);
-});
+const dev = process.env.NODE_ENV !== 'production';
+const nextApp = next({ dev, dir: __dirname });
+const handle = nextApp.getRequestHandler();
 
 // AudioRelay: PC Loopback Audio Socket (captures PC speakers and streams to phone)
 const udpLoopbackSocket = dgram.createSocket('udp4');
@@ -76,9 +74,11 @@ udpLoopbackSocket.on('message', (pcmBuffer) => {
   }
 });
 
-udpLoopbackSocket.bind(LOOPBACK_PORT, '127.0.0.1', () => {
-  console.log(`[AudioRelay] Listening for PC loopback audio on 127.0.0.1:${LOOPBACK_PORT}`);
-});
+try {
+  udpLoopbackSocket.bind(LOOPBACK_PORT, '127.0.0.1', () => {
+    console.log(`[AudioRelay] Listening for PC loopback audio on 127.0.0.1:${LOOPBACK_PORT}`);
+  });
+} catch (_) {}
 
 const CONTROLLER_EXE = path.join(__dirname, 'bin', 'controller.exe');
 const CERT_DIR = path.join(__dirname, '.cert');
@@ -99,15 +99,30 @@ function startController() {
     windowsHide: true
   });
 
-  let stdoutBuffer = '';
-  controllerProc.stdout.on('data', (chunk) => {
-    stdoutBuffer += chunk.toString('utf8');
-    const lines = stdoutBuffer.split('\n');
-    stdoutBuffer = lines.pop();
+  console.log(`[Controller] Spawned native controller.exe (PID: ${controllerProc.pid})`);
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      // Auto-keyboard pop-up on click disabled to prevent unsolicited keyboard pop-ups on mobile
+  let stdoutBuf = '';
+  controllerProc.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8');
+    const lines = stdoutBuf.split('\n');
+    stdoutBuf = lines.pop();
+
+    for (const line of lines) {
+      if (line.startsWith('TEXTFOCUS')) {
+        const parts = line.split(' ');
+        let currentText = '';
+        if (parts.length > 1 && parts[1]) {
+          try {
+            currentText = Buffer.from(parts[1], 'base64').toString('utf8');
+          } catch (_) {}
+        }
+        const packet = JSON.stringify({ type: 'text_focus', text: currentText });
+        for (const client of wss.clients) {
+          if (client.readyState === 1 /* OPEN */) {
+            try { client.send(packet); } catch (_) {}
+          }
+        }
+      }
     }
   });
 
@@ -129,8 +144,6 @@ function sendNativeCommand(cmd) {
     } catch (err) {
       console.error('[Controller Write Error]', err.message || err);
     }
-  } else {
-    console.warn('[Controller] Cannot send command, controllerProc unavailable:', cmd);
   }
 }
 
@@ -141,7 +154,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const HTTPS_PORT = process.env.HTTPS_PORT || 3443;
 
-// Enable Cross-Origin Resource Sharing (CORS) for API & Discovery
+// Enable Cross-Origin Resource Sharing (CORS)
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -165,159 +178,80 @@ app.get('/api/ping', (req, res) => {
   });
 });
 
-// File Transfer Endpoint: Streams files from mobile phone directly to PC Downloads folder
-app.post('/api/upload', (req, res) => {
-  const rawName = req.headers['x-filename'] || req.query.filename || `transfer_${Date.now()}`;
-  const filename = path.basename(decodeURIComponent(rawName));
-  const downloadsDir = path.join(os.homedir(), 'Downloads');
-  if (!fs.existsSync(downloadsDir)) fs.mkdirSync(downloadsDir, { recursive: true });
-  const savePath = path.join(downloadsDir, filename);
-
-  const fileStream = fs.createWriteStream(savePath);
-  req.pipe(fileStream);
-
-  fileStream.on('finish', () => {
-    const size = fs.existsSync(savePath) ? fs.statSync(savePath).size : 0;
-    console.log(`[File Transfer] Received from phone: ${filename} (${size} bytes) -> Saved to ${savePath}`);
-    res.json({ success: true, filename, path: savePath, size });
-  });
-
-  fileStream.on('error', (err) => {
-    console.error('[File Transfer Error]', err.message);
-    res.status(500).json({ success: false, error: err.message });
-  });
-});
-
-// Clipboard / Text Sharing: Send text or links from mobile directly into PC clipboard
-app.post('/api/clipboard', express.json(), (req, res) => {
-  const text = req.body && req.body.text;
-  if (typeof text === 'string') {
-    const proc = spawn('clip.exe');
-    proc.stdin.write(text);
-    proc.stdin.end();
-    console.log(`[Clipboard] Copied text from phone to Windows clipboard (${text.length} chars)`);
-    res.json({ success: true });
-  } else {
-    res.status(400).json({ error: 'Missing text' });
-  }
-});
-
-// DroidCam Video Streaming State
+// MJPEG Stream State for OBS / Webcam
 let latestCameraFrame = null;
-const mjpegClients = new Set();
+const cameraStreamClients = new Set();
 
 function broadcastCameraFrame(frameBuffer) {
   latestCameraFrame = frameBuffer;
-
-  // 1. Stream to all MJPEG HTTP clients (OBS, VLC, browser)
-  if (mjpegClients.size > 0) {
-    const header = Buffer.from(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${frameBuffer.length}\r\n\r\n`);
-    const trailer = Buffer.from('\r\n');
-    for (const client of mjpegClients) {
-      try {
-        client.write(header);
-        client.write(frameBuffer);
-        client.write(trailer);
-      } catch (_) {
-        mjpegClients.delete(client);
-      }
+  for (const client of cameraStreamClients) {
+    try {
+      client.write(`--myboundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${frameBuffer.length}\r\n\r\n`);
+      client.write(frameBuffer);
+      client.write('\r\n');
+    } catch (_) {
+      cameraStreamClients.delete(client);
     }
   }
-
-  // 2. Stream to all WebSocket PC Camera Viewers
-  for (const client of wss.clients) {
-    if (client.readyState === 1 /* OPEN */ && client.isCameraViewer) {
-      try {
-        client.send(frameBuffer, { binary: true });
-      } catch (_) {}
+  for (const ws of wss.clients) {
+    if (ws.readyState === 1 && ws.isCameraViewer) {
+      try { ws.send(frameBuffer, { binary: true }); } catch (_) {}
     }
   }
 }
 
-// Camera PC Viewer Page & Stream Routes
-app.get('/camera', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'camera.html'));
-});
-app.get('/cam', (req, res) => {
-  res.redirect('/camera');
-});
-
-// Live MJPEG video stream (for OBS Studio, VLC, Web browsers)
+// MJPEG Video Stream endpoint
 app.get('/video_feed', (req, res) => {
   res.writeHead(200, {
-    'Content-Type': 'multipart/x-mixed-replace; boundary=--frame',
-    'Cache-Control': 'no-cache, no-store, must-revalidate',
-    'Pragma': 'no-cache',
-    'Connection': 'close'
+    'Content-Type': 'multipart/x-mixed-replace; boundary=myboundary',
+    'Cache-Control': 'no-cache',
+    'Connection': 'close',
+    'Pragma': 'no-cache'
   });
-
-  if (latestCameraFrame) {
-    res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${latestCameraFrame.length}\r\n\r\n`);
-    res.write(latestCameraFrame);
-    res.write('\r\n');
-  }
-
-  mjpegClients.add(res);
-  req.on('close', () => {
-    mjpegClients.delete(res);
-  });
+  cameraStreamClients.add(res);
+  req.on('close', () => cameraStreamClients.delete(res));
 });
 
-// Snapshot image
-app.get('/snapshot', (req, res) => {
-  if (!latestCameraFrame) {
-    return res.status(404).send('No camera frame available. Start camera on phone first.');
-  }
-  res.writeHead(200, {
-    'Content-Type': 'image/jpeg',
-    'Content-Length': latestCameraFrame.length,
-    'Cache-Control': 'no-cache'
-  });
-  res.end(latestCameraFrame);
-});
-
-// Live PC Audio Stream (AudioRelay HTTP stream for VLC/browser)
+// Audio Loopback endpoint
 app.get('/audio_feed', (req, res) => {
   res.writeHead(200, {
-    'Content-Type': 'audio/pcm; rate=48000; channels=1',
+    'Content-Type': 'audio/wav',
     'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive'
+    'Connection': 'close'
   });
   audioHttpClients.add(res);
   req.on('close', () => audioHttpClients.delete(res));
 });
 
-// Serve static frontend files from ./public
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Create HTTP server
-const httpServer = http.createServer(app);
-httpServer.on('error', (err) => {
-  console.warn('[HTTP Server Error]', err.message);
+// WebSocket message dispatcher
+wss.on('error', (err) => {
+  console.warn('[WSS Warning]', err.message);
 });
 
-function handleUpgrade(req, socket, head) {
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
-}
-
-httpServer.on('upgrade', handleUpgrade);
-
-// WebSocket message dispatcher
 wss.on('connection', (ws, req) => {
   const clientIp = req.socket.remoteAddress;
   console.log(`[WS] Client connected from ${clientIp}`);
 
+  ws.on('error', (err) => {
+    console.warn(`[WS Client Error from ${clientIp}]`, err.message);
+  });
+
+  // Send device info
+  ws.send(JSON.stringify({
+    type: 'device_info',
+    pcName: os.hostname(),
+    platform: 'win32'
+  }));
+
   ws.on('message', (message, isBinary) => {
     // If incoming packet is raw audio PCM (binary) or raw JPEG (video frame)
     if (isBinary || (Buffer.isBuffer(message) && message.length > 0 && message[0] !== 0x7b /* '{' */)) {
-      // Check if JPEG image: starts with 0xFF, 0xD8
       if (message.length > 3 && message[0] === 0xFF && message[1] === 0xD8) {
         broadcastCameraFrame(message);
         return;
       }
-      udpAudioSocket.send(message, AUDIO_PORT, '127.0.0.1');
+      // Send audio PCM directly to controller.exe via reliable OS stdin pipe
+      sendNativeCommand('pcm ' + message.toString('base64'));
       return;
     }
 
@@ -332,40 +266,8 @@ wss.on('connection', (ws, req) => {
           ws.send(JSON.stringify({ type: 'pong', time: Date.now() }));
           break;
         }
-        case 'register_camera_viewer': {
-          ws.isCameraViewer = true;
-          ws.send(JSON.stringify({ type: 'camera_viewer_registered', success: true }));
-          if (latestCameraFrame) {
-            ws.send(latestCameraFrame, { binary: true });
-          }
-          break;
-        }
-        case 'start_pc_audio_stream': {
-          ws.isAudioRelayListener = true;
-          sendNativeCommand('loopback start');
-          ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: true }));
-          break;
-        }
-        case 'stop_pc_audio_stream': {
-          ws.isAudioRelayListener = false;
-          ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: false }));
-          break;
-        }
-        case 'cam_remote_cmd': {
-          // Forward remote camera action from PC to mobile phone
-          for (const client of wss.clients) {
-            if (client !== ws && client.readyState === 1 && !client.isCameraViewer) {
-              try {
-                client.send(JSON.stringify({
-                  type: 'cam_remote_exec',
-                  action: data.action,
-                  value: data.value
-                }));
-              } catch (_) {}
-            }
-          }
-          break;
-        }
+
+        case 'mouse_move':
         case 'move': {
           const dx = Math.round(Number(data.dx) || 0);
           const dy = Math.round(Number(data.dy) || 0);
@@ -375,15 +277,17 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
+        case 'mouse_click':
         case 'click': {
           const button = (data.button || 'left').toLowerCase();
           sendNativeCommand(`click ${button}`);
           break;
         }
 
+        case 'mouse_scroll':
         case 'scroll': {
           const dy = Number(data.dy) || 0;
-          const direction = data.direction || (dy < 0 ? 'up' : 'down');
+          const direction = data.direction || (dy > 0 ? 'down' : 'up');
           const steps = Math.max(1, Math.min(250, Math.round(Math.abs(data.amount || dy || 1))));
           sendNativeCommand(`scroll ${direction} ${steps}`);
           break;
@@ -412,76 +316,95 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
-        case 'keydown': {
-          if (typeof data.key === 'string' && data.key.length > 0) {
-            sendNativeCommand(`keydown ${data.key}`);
+        case 'keyboard_combination': {
+          if (Array.isArray(data.keys) && data.keys.length > 0) {
+            sendNativeCommand(`combo ${data.keys.join('+')}`);
           }
-          break;
-        }
-
-        case 'keyup': {
-          if (typeof data.key === 'string' && data.key.length > 0) {
-            sendNativeCommand(`keyup ${data.key}`);
-          }
-          break;
-        }
-
-        case 'mousedown': {
-          const button = (data.button || 'left').toLowerCase();
-          sendNativeCommand(`mousedown ${button}`);
-          break;
-        }
-
-        case 'mouseup': {
-          const button = (data.button || 'left').toLowerCase();
-          sendNativeCommand(`mouseup ${button}`);
           break;
         }
 
         case 'volume': {
-          const action = (data.action || '').toLowerCase();
+          const action = (data.action || 'up').toLowerCase();
           sendNativeCommand(`vol ${action}`);
           break;
         }
 
-        default:
+        case 'media_control': {
+          if (data.action) {
+            sendNativeCommand(`media ${data.action}`);
+          }
           break;
+        }
+
+        case 'presentation': {
+          if (data.action) {
+            sendNativeCommand(`presentation ${data.action}`);
+          }
+          break;
+        }
+
+        case 'start_pc_audio_stream': {
+          ws.isAudioRelayListener = true;
+          sendNativeCommand('loopback start');
+          ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: true }));
+          break;
+        }
+
+        case 'stop_pc_audio_stream': {
+          ws.isAudioRelayListener = false;
+          ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: false }));
+          break;
+        }
       }
-    } catch (err) {
-      console.error('[WS Message Error]', err.message || err);
-    }
+    } catch (_) {}
   });
 
   ws.on('close', () => {
-    console.log(`[WS] Client disconnected (${clientIp})`);
-  });
-
-  ws.on('error', (err) => {
-    console.error(`[WS Error]`, err.message || err);
+    ws.isCameraViewer = false;
+    ws.isAudioRelayListener = false;
   });
 });
 
-/**
- * Detect local machine IPv4 addresses (excluding loopback)
- * Prioritizes standard Wi-Fi and Ethernet adapters
- */
+// Handle WebSocket upgrade safely without conflicting with Next.js HMR
+function handleUpgrade(req, socket, head) {
+  try {
+    const parsedUrl = new URL(req.url, 'http://localhost');
+    // If request is Next.js internal HMR (/_next/webpack-hmr), let Next.js handle it
+    if (parsedUrl.pathname.startsWith('/_next')) {
+      return;
+    }
+    // Only handle dedicated /ws route to prevent clashing with Next.js page routes
+    if (parsedUrl.pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+      return;
+    }
+  } catch (err) {
+    try { socket.destroy(); } catch (_) {}
+  }
+}
+
+// Create HTTP server
+const httpServer = http.createServer(app);
+httpServer.on('upgrade', handleUpgrade);
+
+// Detect network interfaces
 function getLocalIpAddresses() {
   const interfaces = os.networkInterfaces();
   const list = [];
-
-  for (const [name, ifaceList] of Object.entries(interfaces)) {
-    for (const iface of ifaceList) {
-      if ((iface.family === 'IPv4' || iface.family === 4) && !iface.internal) {
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name]) {
+      if (iface.family === 'IPv4' && !iface.internal) {
         list.push({ name, address: iface.address });
       }
     }
   }
 
-  // Scoring function to prioritize physical LAN/Wi-Fi adapters over virtual/tunnel adapters
   function scoreAdapter(item) {
-    const n = item.name.toLowerCase();
     let score = 0;
-    if (n.includes('wi-fi') || n.includes('wireless') || n.includes('wlan')) score += 100;
+    const n = item.name.toLowerCase();
+    if (n.includes('wi-fi') || n.includes('wlan') || n.includes('wireless')) score += 100;
     if (n.includes('ethernet') && !n.includes('vethernet')) score += 90;
     if (item.address.startsWith('192.168.')) score += 50;
     if (item.address.startsWith('10.')) score += 40;
@@ -561,58 +484,69 @@ function publishDiscovery(ip) {
   } catch (_) {}
 }
 
-// Start HTTP and HTTPS servers
+// Start Next.js App and HTTP/HTTPS servers
 (async () => {
-  const detectedIps = getLocalIpAddresses();
-  const primaryIp = detectedIps.length > 0 ? detectedIps[0].address : 'localhost';
-  const httpUrl = `http://${primaryIp}:${PORT}`;
-  const httpsUrl = `https://${primaryIp}:${HTTPS_PORT}`;
+  try {
+    console.log('[Next.js] Preparing application...');
+    await nextApp.prepare();
+    console.log('[Next.js] Application prepared successfully.');
 
-  // Publish IP for instant auto-discovery
-  publishDiscovery(primaryIp);
-  setInterval(() => {
-    const freshIps = getLocalIpAddresses();
-    const curIp = freshIps.length > 0 ? freshIps[0].address : primaryIp;
-    publishDiscovery(curIp);
-  }, 45000);
+    // Pass all other requests to Next.js handler
+    app.all('*', (req, res) => {
+      return handle(req, res);
+    });
 
-  // Start HTTP server
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log('\n=============================================================');
-    console.log('                 WEB REMOTE MOUSE SERVER                     ');
-    console.log('=============================================================');
-    console.log(`  Trackpad (HTTP):   ${httpUrl}`);
-    console.log(`  Camera View (PC):  http://localhost:${PORT}/camera`);
-    console.log(`  OBS Video Feed:    http://localhost:${PORT}/video_feed`);
-    console.log(`  Localhost (HTTP):  http://localhost:${PORT}`);
-  });
+    const detectedIps = getLocalIpAddresses();
+    const primaryIp = detectedIps.length > 0 ? detectedIps[0].address : 'localhost';
+    const httpUrl = `http://${primaryIp}:${PORT}`;
+    const httpsUrl = `https://${primaryIp}:${HTTPS_PORT}`;
 
-  // Start HTTPS server for Air Mouse / Gyroscope
-  const sslCreds = await getOrCreateCert(primaryIp);
-  if (sslCreds) {
-    try {
-      const httpsServer = https.createServer({ key: sslCreds.key, cert: sslCreds.cert }, app);
-      httpsServer.on('upgrade', handleUpgrade);
-      httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-        console.log(`  Air Mouse (HTTPS): ${httpsUrl}  [Required for Gyro]`);
-        console.log('-------------------------------------------------------------');
-        console.log('  Scan QR Code for Secure HTTPS (Enables Air Mouse & Gyro):');
-        console.log('  (On phone: tap "Advanced" -> "Proceed" to allow local cert)');
-        console.log('-------------------------------------------------------------');
-        qrcode.generate(httpsUrl, { small: true });
-        console.log('-------------------------------------------------------------');
-        console.log('  Server is running. Press Ctrl+C in this terminal to stop.\n');
-      });
-      httpsServer.on('error', (err) => {
-        console.warn(`[HTTPS Warning] Could not start HTTPS on port ${HTTPS_PORT}: ${err.message}`);
-        console.log('\n  Scan QR code for HTTP (Trackpad Mode):');
-        qrcode.generate(httpUrl, { small: true });
-      });
-    } catch (err) {
-      console.warn('[HTTPS Warning] SSL setup error:', err.message);
+    // Publish IP for instant auto-discovery
+    publishDiscovery(primaryIp);
+    setInterval(() => {
+      const freshIps = getLocalIpAddresses();
+      const curIp = freshIps.length > 0 ? freshIps[0].address : primaryIp;
+      publishDiscovery(curIp);
+    }, 45000);
+
+    // Start HTTP server
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log('\n=============================================================');
+      console.log('            NEXT.JS WEB REMOTE MOUSE SERVER                  ');
+      console.log('=============================================================');
+      console.log(`  Remote Mouse (HTTP):   ${httpUrl}`);
+      console.log(`  Localhost (HTTP):      http://localhost:${PORT}`);
+    });
+
+    // Start HTTPS server for Air Mouse / Microphone permissions
+    const sslCreds = await getOrCreateCert(primaryIp);
+    if (sslCreds) {
+      try {
+        const httpsServer = https.createServer({ key: sslCreds.key, cert: sslCreds.cert }, app);
+        httpsServer.on('upgrade', handleUpgrade);
+        httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+          console.log(`  Remote Mouse (HTTPS):  ${httpsUrl}  [Required for Mic & Gyro]`);
+          console.log('-------------------------------------------------------------');
+          console.log('  Scan QR Code for Secure HTTPS (Enables Live Mic & Air Mouse):');
+          console.log('  (On phone: tap "Advanced" -> "Proceed" to allow local cert)');
+          console.log('-------------------------------------------------------------');
+          qrcode.generate(httpsUrl, { small: true });
+          console.log('-------------------------------------------------------------');
+          console.log('  Server is running. Press Ctrl+C in this terminal to stop.\n');
+        });
+        httpsServer.on('error', (err) => {
+          console.warn(`[HTTPS Warning] Could not start HTTPS on port ${HTTPS_PORT}: ${err.message}`);
+          console.log('\n  Scan QR code for HTTP:');
+          qrcode.generate(httpUrl, { small: true });
+        });
+      } catch (err) {
+        console.warn('[HTTPS Warning] SSL setup error:', err.message);
+      }
+    } else {
+      console.log('\n  Scan QR code for HTTP:');
+      qrcode.generate(httpUrl, { small: true });
     }
-  } else {
-    console.log('\n  Scan QR code for HTTP:');
-    qrcode.generate(httpUrl, { small: true });
+  } catch (err) {
+    console.error('[Startup Error]', err);
   }
 })();

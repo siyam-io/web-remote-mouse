@@ -90,6 +90,53 @@ namespace RemoteMouse {
         [DllImport("winmm.dll")]
         public static extern int waveOutOpen(out IntPtr hWaveOut, int uDeviceID, ref WAVEFORMATEX lpFormat, WaveCallback dwCallback, IntPtr dwInstance, int dwFlags);
 
+        [DllImport("winmm.dll", SetLastError = true)]
+        public static extern uint waveOutGetNumDevs();
+
+        [DllImport("winmm.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        public static extern uint waveOutGetDevCaps(uint uDeviceID, out WAVEOUTCAPS pwoc, uint cbu);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public struct WAVEOUTCAPS {
+            public ushort wMid;
+            public ushort wPid;
+            public uint vDriverVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szPname;
+            public uint dwFormats;
+            public ushort wChannels;
+            public ushort wReserved1;
+            public uint dwSupport;
+        }
+
+        static int FindVirtualAudioOutputDevice() {
+            try {
+                uint numDevs = waveOutGetNumDevs();
+                // 1st priority: VB-Audio Cable Input (Direct loopback to CABLE Output Mic)
+                for (uint i = 0; i < numDevs; i++) {
+                    WAVEOUTCAPS caps = new WAVEOUTCAPS();
+                    if (waveOutGetDevCaps(i, out caps, (uint)Marshal.SizeOf(typeof(WAVEOUTCAPS))) == 0) {
+                        string name = caps.szPname.ToLower();
+                        if (name.Contains("cable input") || name.Contains("vb-audio") || name.Contains("cable")) {
+                            return (int)i;
+                        }
+                    }
+                }
+                // 2nd priority: other virtual audio devices
+                for (uint i = 0; i < numDevs; i++) {
+                    WAVEOUTCAPS caps = new WAVEOUTCAPS();
+                    if (waveOutGetDevCaps(i, out caps, (uint)Marshal.SizeOf(typeof(WAVEOUTCAPS))) == 0) {
+                        string name = caps.szPname.ToLower();
+                        if (name.Contains("virtual speaker") || name.Contains("audiorelay") || 
+                            name.Contains("wo mic") || name.Contains("virtual audio")) {
+                            return (int)i;
+                        }
+                    }
+                }
+            } catch {}
+            return -1;
+        }
+
         [DllImport("winmm.dll")]
         public static extern int waveOutPrepareHeader(IntPtr hWaveOut, IntPtr lpWaveHdr, int uSize);
 
@@ -121,7 +168,7 @@ namespace RemoteMouse {
             }
         }
 
-        public static void Start(int port = 50005) {
+        public static void Start(int port = 48100) {
             if (_running) return;
             try {
                 WAVEFORMATEX fmt = new WAVEFORMATEX {
@@ -135,44 +182,56 @@ namespace RemoteMouse {
                 };
 
                 _callback = new WaveCallback(OnWaveOut);
-                int res = waveOutOpen(out _hWaveOut, -1, ref fmt, _callback, IntPtr.Zero, CALLBACK_FUNCTION);
+                int targetDev = FindVirtualAudioOutputDevice();
+                int res = waveOutOpen(out _hWaveOut, targetDev, ref fmt, _callback, IntPtr.Zero, CALLBACK_FUNCTION);
+                if (res != 0 && targetDev != -1) {
+                    res = waveOutOpen(out _hWaveOut, -1, ref fmt, _callback, IntPtr.Zero, CALLBACK_FUNCTION);
+                }
                 if (res != 0) return;
 
-                _udp = new UdpClient(port);
                 _running = true;
 
-                _listenerThread = new Thread(() => {
-                    IPEndPoint ep = new IPEndPoint(IPAddress.Any, port);
-                    while (_running) {
-                        try {
-                            byte[] data = _udp.Receive(ref ep);
-                            if (data != null && data.Length > 0 && _hWaveOut != IntPtr.Zero) {
-                                IntPtr pData = Marshal.AllocHGlobal(data.Length);
-                                Marshal.Copy(data, 0, pData, data.Length);
-
-                                WAVEHDR hdr = new WAVEHDR {
-                                    lpData = pData,
-                                    dwBufferLength = (uint)data.Length,
-                                    dwFlags = 0
-                                };
-
-                                IntPtr pHdr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
-                                Marshal.StructureToPtr(hdr, pHdr, false);
-
-                                int pRes = waveOutPrepareHeader(_hWaveOut, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-                                if (pRes == 0) {
-                                    waveOutWrite(_hWaveOut, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
-                                } else {
-                                    Marshal.FreeHGlobal(pData);
-                                    Marshal.FreeHGlobal(pHdr);
-                                }
+                // Optional UDP fallback listener
+                try {
+                    _udp = new UdpClient(port);
+                    _listenerThread = new Thread(() => {
+                        IPEndPoint ep = new IPEndPoint(IPAddress.Any, port);
+                        while (_running) {
+                            try {
+                                byte[] data = _udp.Receive(ref ep);
+                                PlayPcm(data);
+                            } catch {
+                                break;
                             }
-                        } catch {
-                            break;
                         }
-                    }
-                }) { IsBackground = true };
-                _listenerThread.Start();
+                    }) { IsBackground = true };
+                    _listenerThread.Start();
+                } catch {}
+            } catch {}
+        }
+
+        public static void PlayPcm(byte[] data) {
+            if (!_running || _hWaveOut == IntPtr.Zero || data == null || data.Length == 0) return;
+            try {
+                IntPtr pData = Marshal.AllocHGlobal(data.Length);
+                Marshal.Copy(data, 0, pData, data.Length);
+
+                WAVEHDR hdr = new WAVEHDR {
+                    lpData = pData,
+                    dwBufferLength = (uint)data.Length,
+                    dwFlags = 0
+                };
+
+                IntPtr pHdr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
+                Marshal.StructureToPtr(hdr, pHdr, false);
+
+                int pRes = waveOutPrepareHeader(_hWaveOut, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
+                if (pRes == 0) {
+                    waveOutWrite(_hWaveOut, pHdr, Marshal.SizeOf(typeof(WAVEHDR)));
+                } else {
+                    Marshal.FreeHGlobal(pData);
+                    Marshal.FreeHGlobal(pHdr);
+                }
             } catch {}
         }
 
@@ -568,35 +627,78 @@ namespace RemoteMouse {
         const byte VK_VOLUME_MUTE = 0xAD;
         const byte VK_VOLUME_DOWN = 0xAE;
         const byte VK_VOLUME_UP = 0xAF;
+        const byte VK_MEDIA_NEXT_TRACK = 0xB0;
+        const byte VK_MEDIA_PREV_TRACK = 0xB1;
+        const byte VK_MEDIA_STOP = 0xB2;
+        const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
 
         static void HandleVolume(string action) {
-            if (action == "up") {
-                TapKey(VK_VOLUME_UP, true);
-                return;
-            } else if (action == "down") {
-                TapKey(VK_VOLUME_DOWN, true);
-                return;
-            } else if (action == "mute") {
-                TapKey(VK_VOLUME_MUTE, true);
-                return;
-            }
-
+            action = (action ?? "").ToLower().Trim();
             var audio = GetAudio();
             Guid empty = Guid.Empty;
-            if (audio != null) {
-                try {
-                    if (action == "up") {
-                        audio.VolumeStepUp(ref empty);
-                    } else if (action == "down") {
-                        audio.VolumeStepDown(ref empty);
-                    } else if (action == "mute") {
+
+            if (action == "up" || action == "volup" || action == "volume_up") {
+                if (audio != null) {
+                    try { audio.VolumeStepUp(ref empty); } catch { _audio = null; }
+                }
+                TapKey(VK_VOLUME_UP, true);
+            } else if (action == "down" || action == "voldown" || action == "volume_down") {
+                if (audio != null) {
+                    try { audio.VolumeStepDown(ref empty); } catch { _audio = null; }
+                }
+                TapKey(VK_VOLUME_DOWN, true);
+            } else if (action == "mute" || action == "volmute" || action == "volume_mute") {
+                if (audio != null) {
+                    try {
                         bool currentMute;
                         audio.GetMute(out currentMute);
                         audio.SetMute(!currentMute, ref empty);
-                    }
-                } catch {
-                    _audio = null;
+                    } catch { _audio = null; }
                 }
+                TapKey(VK_VOLUME_MUTE, true);
+            }
+        }
+
+        static void HandleMedia(string action) {
+            action = (action ?? "").ToLower().Trim();
+            if (action == "play" || action == "pause" || action == "playpause") {
+                TapKey(VK_MEDIA_PLAY_PAUSE, true);
+                TapKey(VK_SPACE, false);
+            } else if (action == "next") {
+                // Next Track + Next Video/Shorts/Reels (Down Arrow) + Next Slide (Right Arrow)
+                TapKey(VK_MEDIA_NEXT_TRACK, true);
+                TapKey(VK_DOWN, true);
+                TapKey(VK_RIGHT, true);
+            } else if (action == "prev" || action == "previous") {
+                // Prev Track + Prev Video/Shorts/Reels (Up Arrow) + Prev Slide (Left Arrow)
+                TapKey(VK_MEDIA_PREV_TRACK, true);
+                TapKey(VK_UP, true);
+                TapKey(VK_LEFT, true);
+            } else if (action == "stop") {
+                TapKey(VK_MEDIA_STOP, true);
+            } else if (action == "up" || action == "volup") {
+                HandleVolume("up");
+            } else if (action == "down" || action == "voldown") {
+                HandleVolume("down");
+            } else if (action == "mute") {
+                HandleVolume("mute");
+            }
+        }
+
+        static void HandlePresentation(string action) {
+            action = (action ?? "").ToLower().Trim();
+            if (action == "next") {
+                HandleMedia("next");
+            } else if (action == "prev" || action == "previous") {
+                HandleMedia("prev");
+            } else if (action == "f5" || action == "start") {
+                TapKey(0x74); // F5
+            } else if (action == "escape" || action == "exit" || action == "esc") {
+                TapKey(VK_ESCAPE);
+            } else if (action == "b") {
+                TapKey(0x42);
+            } else if (action == "w") {
+                TapKey(0x57);
             }
         }
 
@@ -709,7 +811,7 @@ namespace RemoteMouse {
             Console.InputEncoding = Encoding.UTF8;
             Console.OutputEncoding = Encoding.UTF8;
             Console.WriteLine("READY");
-            LiveAudioReceiver.Start(50005);
+            LiveAudioReceiver.Start(48100);
             LiveAudioLoopback.Start(50006);
 
             string line;
@@ -726,6 +828,15 @@ namespace RemoteMouse {
                     string rest = spaceIdx > 0 ? (cmd == "type" ? line.Substring(spaceIdx + 1) : line.Substring(spaceIdx + 1).Trim()) : "";
 
                     switch (cmd) {
+                        case "pcm": {
+                            if (!string.IsNullOrEmpty(rest)) {
+                                try {
+                                    byte[] pcmData = Convert.FromBase64String(rest);
+                                    LiveAudioReceiver.PlayPcm(pcmData);
+                                } catch {}
+                            }
+                            break;
+                        }
                         case "move": {
                             string[] parts = rest.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                             if (parts.Length >= 2) {
@@ -743,6 +854,7 @@ namespace RemoteMouse {
                                 MouseClick(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
                             } else {
                                 MouseClick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+                                CheckFocusedTextFieldAsync();
                             }
                             break;
                         }
@@ -757,7 +869,10 @@ namespace RemoteMouse {
                             string btn = rest.ToLower();
                             if (btn == "right") MouseButtonEvent(MOUSEEVENTF_RIGHTUP);
                             else if (btn == "middle") MouseButtonEvent(MOUSEEVENTF_MIDDLEUP);
-                            else MouseButtonEvent(MOUSEEVENTF_LEFTUP);
+                            else {
+                                MouseButtonEvent(MOUSEEVENTF_LEFTUP);
+                                CheckFocusedTextFieldAsync();
+                            }
                             break;
                         }
                         case "keydown": {
@@ -796,6 +911,14 @@ namespace RemoteMouse {
                         case "vol":
                         case "volume": {
                             HandleVolume(rest.ToLower());
+                            break;
+                        }
+                        case "media": {
+                            HandleMedia(rest.ToLower());
+                            break;
+                        }
+                        case "presentation": {
+                            HandlePresentation(rest.ToLower());
                             break;
                         }
                         case "key": {

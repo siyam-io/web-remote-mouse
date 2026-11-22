@@ -15,11 +15,12 @@
     const speechLangBtn = document.getElementById('speech-lang-btn');
     const speechCloseBtn = document.getElementById('speech-close-btn');
     const speechEnterBtn = document.getElementById('speech-enter-btn');
+    const speechWinHBtn = document.getElementById('speech-winh-btn');
 
     if (!micToggleBtn) return;
 
     let isRecording = false;
-    let currentMode = 'dictation'; // Default to Voice Dictation (Speech-to-Text)! Toggle to 'womic' anytime.
+    let currentMode = 'womic'; // Default to Direct Live PC Microphone (Antigravity Voice)! No text conversion.
 
     // WO Mic Audio Streaming State
     let audioContext = null;
@@ -36,14 +37,14 @@
 
     function updateModeUI() {
       if (currentMode === 'womic') {
-        if (speechModeBadge) speechModeBadge.textContent = 'WO MIC (LIVE PC MIC)';
-        if (micModeToggle) micModeToggle.textContent = 'Mode: Live';
+        if (speechModeBadge) speechModeBadge.textContent = '🎙️ DIRECT PC MIC (ANTIGRAVITY)';
+        if (micModeToggle) micModeToggle.textContent = 'Mode: Direct Voice';
         if (micLevelContainer) micLevelContainer.style.display = 'block';
         if (speechLangBtn) speechLangBtn.style.display = 'none';
-        if (speechText) speechText.textContent = isRecording ? 'Streaming live audio to PC...' : 'Tap to start live mic';
+        if (speechText) speechText.textContent = isRecording ? 'Streaming live voice to PC & Antigravity...' : 'Tap to start direct voice';
       } else {
-        if (speechModeBadge) speechModeBadge.textContent = 'VOICE TYPING';
-        if (micModeToggle) micModeToggle.textContent = 'Mode: Type';
+        if (speechModeBadge) speechModeBadge.textContent = 'TEXT TYPING (SPEECH-TO-TEXT)';
+        if (micModeToggle) micModeToggle.textContent = 'Mode: Text Typing';
         if (micLevelContainer) micLevelContainer.style.display = 'none';
         if (speechLangBtn) speechLangBtn.style.display = 'block';
         if (speechText) speechText.textContent = isRecording ? 'Listening... Speak now' : 'Tap to start dictation';
@@ -52,19 +53,35 @@
 
     function setRecordingUI(active) {
       isRecording = active;
+      const cardMic = document.getElementById('card-mic');
+      const menuMicMeter = document.getElementById('menu-mic-meter');
+      const menuMicBar = document.getElementById('menu-mic-bar');
+
       if (active) {
         micToggleBtn.classList.add('recording');
         if (speechOverlay) speechOverlay.classList.add('visible');
+        if (cardMic) cardMic.classList.add('active-mic');
+        if (menuMicMeter) menuMicMeter.style.display = 'block';
       } else {
         micToggleBtn.classList.remove('recording');
         if (speechOverlay) speechOverlay.classList.remove('visible');
         if (micLevelBar) micLevelBar.style.width = '0%';
+        if (menuMicBar) menuMicBar.style.width = '0%';
+        if (cardMic) cardMic.classList.remove('active-mic');
+        if (menuMicMeter) menuMicMeter.style.display = 'none';
       }
       updateModeUI();
     }
 
     // --- WO Mic: Wireless Audio Streaming ---
     async function startWoMic() {
+      if (!isSecureOrigin) {
+        if (confirm('Microphone access requires HTTPS on mobile browsers. Switch to HTTPS (Port 3443) now?')) {
+          window.location.href = `https://${window.location.hostname}:3443${window.location.pathname}${window.location.search}`;
+        }
+        return;
+      }
+
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         alert('Microphone access is not supported on this browser or connection. Please use HTTPS (Port 3443).');
         return;
@@ -86,19 +103,55 @@
         audioContext = new AudioCtx({ sampleRate: 16000 });
         audioSource = audioContext.createMediaStreamSource(stream);
 
-        // 1024 samples chunk = ~64ms latency
-        scriptProcessor = audioContext.createScriptProcessor(1024, 1, 1);
+        // Downsample audio buffer to exact 16000 Hz 16-bit PCM Mono with 1.4x gain boost
+        function downsampleTo16k(channelData, sourceSampleRate) {
+          const BOOST = 1.4;
+          if (sourceSampleRate === 16000) {
+            const pcm16 = new Int16Array(channelData.length);
+            for (let i = 0; i < channelData.length; i++) {
+              let s = Math.max(-1, Math.min(1, channelData[i] * BOOST));
+              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            return pcm16;
+          }
+          const ratio = sourceSampleRate / 16000;
+          const newLength = Math.round(channelData.length / ratio);
+          const result = new Int16Array(newLength);
+          let offsetResult = 0;
+          let offsetBuffer = 0;
+          while (offsetResult < result.length) {
+            const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
+            let accum = 0, count = 0;
+            for (let i = offsetBuffer; i < nextOffsetBuffer && i < channelData.length; i++) {
+              accum += channelData[i];
+              count++;
+            }
+            const sample = count > 0 ? (accum / count) * BOOST : 0;
+            const s = Math.max(-1, Math.min(1, sample));
+            result[offsetResult] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            offsetResult++;
+            offsetBuffer = nextOffsetBuffer;
+          }
+          return result;
+        }
+
+        // Buffer size 2048 gives smooth streaming without audio glitches
+        scriptProcessor = audioContext.createScriptProcessor(2048, 1, 1);
+        const actualSampleRate = audioContext.sampleRate || 16000;
 
         scriptProcessor.onaudioprocess = (e) => {
           if (!isRecording) return;
           const inputData = e.inputBuffer.getChannelData(0);
 
+          // Mute output buffer to prevent phone speaker feedback / echo cancellation
+          try {
+            const outputData = e.outputBuffer.getChannelData(0);
+            outputData.fill(0);
+          } catch (_) {}
+
           let sum = 0;
-          const pcm16 = new Int16Array(inputData.length);
           for (let i = 0; i < inputData.length; i++) {
-            let s = Math.max(-1, Math.min(1, inputData[i]));
-            sum += s * s;
-            pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            sum += inputData[i] * inputData[i];
           }
 
           // Live audio VU level meter calculation
@@ -107,6 +160,13 @@
           if (micLevelBar) {
             micLevelBar.style.width = percent + '%';
           }
+          const menuMicBar = document.getElementById('menu-mic-bar');
+          if (menuMicBar) {
+            menuMicBar.style.width = percent + '%';
+          }
+
+          // Convert to 16000Hz PCM Int16
+          const pcm16 = downsampleTo16k(inputData, actualSampleRate);
 
           // Send raw PCM binary over WebSocket to server.js -> controller.exe
           window.AppConnection.sendRaw(pcm16.buffer);
@@ -312,6 +372,17 @@
         window.AppState.requestWakeLock();
         window.AppState.haptic(25);
         window.AppConnection.send({ type: 'keyboard_key', key: 'Enter' });
+      });
+    }
+
+    // Trigger Win + H Voice Typing on PC Button
+    if (speechWinHBtn) {
+      speechWinHBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.AppState.requestWakeLock();
+        window.AppState.haptic(35);
+        window.AppConnection.send({ type: 'keyboard_key', key: 'WinH' });
       });
     }
 

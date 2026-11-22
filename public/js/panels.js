@@ -19,6 +19,7 @@
     const invertScrollToggle = document.getElementById('invert-scroll-toggle');
     const invertDesc = document.getElementById('invert-desc');
     const btnResetSettings = document.getElementById('btn-reset-settings');
+    const btnScanWifi = document.getElementById('btn-scan-wifi');
 
     // 2. Keyboard Drawer Elements
     const keyboardToggleBtn = document.getElementById('keyboard-toggle-btn');
@@ -84,10 +85,20 @@
       updateMenuStatus();
     }
 
+    function resetViewportScroll() {
+      window.scrollTo(0, 0);
+      if (document.body) document.body.scrollTop = 0;
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+    }
+
     function closeMenu() {
       if (menuDrawer) menuDrawer.classList.remove('open');
       if (menuToggleBtn) menuToggleBtn.classList.remove('active');
+      resetViewportScroll();
     }
+
+    window.addEventListener('resize', resetViewportScroll);
+    window.addEventListener('orientationchange', () => setTimeout(resetViewportScroll, 100));
 
     if (menuToggleBtn) {
       menuToggleBtn.addEventListener('click', (e) => {
@@ -406,6 +417,16 @@
         window.AppState.resetDefaults();
         updateSettingsUI();
         window.AppState.haptic(25);
+      });
+    }
+
+    if (btnScanWifi) {
+      btnScanWifi.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.AppState.haptic(25);
+        if (window.AppConnection && window.AppConnection.autoDiscoverWifiSubnet) {
+          window.AppConnection.autoDiscoverWifiSubnet(true);
+        }
       });
     }
 

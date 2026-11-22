@@ -1,4 +1,4 @@
-const CACHE_NAME = 'remotemouse-cache-v2';
+const CACHE_NAME = 'remotemouse-cache-v8';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -13,6 +13,7 @@ const ASSETS_TO_CACHE = [
   '/css/controls.css',
   '/css/panels.css',
   '/css/cam.css',
+  '/css/gamepad.css',
   '/js/state.js',
   '/js/connection.js',
   '/js/trackpad.js',
@@ -22,6 +23,7 @@ const ASSETS_TO_CACHE = [
   '/js/cam.js',
   '/js/audio-relay.js',
   '/js/keyboard.js',
+  '/js/gamepad.js',
   '/js/panels.js',
   '/js/app.js'
 ];
