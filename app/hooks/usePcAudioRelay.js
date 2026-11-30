@@ -1,7 +1,7 @@
 'use client';
 import { useState, useRef, useEffect, useCallback } from 'react';
 
-export function usePcAudioRelay({ send, registerListener, onHaptic }) {
+export function usePcAudioRelay({ send, registerListener, onHaptic, connected }) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [volume, setVolumeState] = useState(100); // 0% - 500%
   const [latency, setLatency] = useState(25);
@@ -9,11 +9,14 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
   const compressorRef = useRef(null);
+  const keepAliveOscRef = useRef(null);
+  const keepAliveGainRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
   const packetsCountRef = useRef(0);
   const lastStatsTimeRef = useRef(Date.now());
   const isStreamingRef = useRef(false);
   const volumeRef = useRef(100);
+  const heartbeatTimerRef = useRef(null);
 
   useEffect(() => {
     isStreamingRef.current = isStreaming;
@@ -35,9 +38,24 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
     isStreamingRef.current = false;
     setIsStreaming(false);
 
+    clearInterval(heartbeatTimerRef.current);
+
     try {
       send({ type: 'stop_pc_audio_stream' });
     } catch (_) {}
+
+    // Clean up keep-alive oscillator
+    if (keepAliveOscRef.current) {
+      try {
+        keepAliveOscRef.current.stop();
+        keepAliveOscRef.current.disconnect();
+      } catch (_) {}
+      keepAliveOscRef.current = null;
+    }
+    if (keepAliveGainRef.current) {
+      try { keepAliveGainRef.current.disconnect(); } catch (_) {}
+      keepAliveGainRef.current = null;
+    }
 
     if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
       try { audioCtxRef.current.suspend(); } catch (_) {}
@@ -62,7 +80,7 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
         gainNode.gain.setValueAtTime(volumeRef.current / 100, audioCtxRef.current.currentTime);
         gainNodeRef.current = gainNode;
 
-        // Dynamics compressor to prevent clipping on high volume boost
+        // Dynamics compressor to prevent distortion or clipping on high boost
         const compressor = audioCtxRef.current.createDynamicsCompressor();
         compressor.threshold.setValueAtTime(-3, audioCtxRef.current.currentTime);
         compressor.knee.setValueAtTime(6, audioCtxRef.current.currentTime);
@@ -75,12 +93,39 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
         compressor.connect(audioCtxRef.current.destination);
       }
 
+      // Mobile sleep prevention: start an inaudible continuous keep-alive oscillator
+      // This tells mobile iOS/Android that audio is continuously active, preventing the OS
+      // from putting the browser audio thread or tab to sleep during silence on the PC!
+      if (!keepAliveOscRef.current) {
+        try {
+          const osc = audioCtxRef.current.createOscillator();
+          const oscGain = audioCtxRef.current.createGain();
+          // Amplitude so low it is completely silent (0.000001), but active in the audio graph
+          oscGain.gain.setValueAtTime(0.000001, audioCtxRef.current.currentTime);
+          osc.connect(oscGain);
+          oscGain.connect(audioCtxRef.current.destination);
+          osc.start();
+          keepAliveOscRef.current = osc;
+          keepAliveGainRef.current = oscGain;
+        } catch (_) {}
+      }
+
       nextPlayTimeRef.current = audioCtxRef.current.currentTime + 0.03;
       packetsCountRef.current = 0;
       lastStatsTimeRef.current = Date.now();
 
       // Send request to server to begin forwarding PC loopback audio
       send({ type: 'start_pc_audio_stream' });
+
+      // Start periodic keep-alive heartbeat every 5s so server connection never forgets
+      clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = setInterval(() => {
+        if (isStreamingRef.current) {
+          try {
+            send({ type: 'pc_audio_heartbeat' });
+          } catch (_) {}
+        }
+      }, 5000);
 
       isStreamingRef.current = true;
       setIsStreaming(true);
@@ -100,15 +145,28 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
     }
   }, [startStream, stopStream]);
 
+  // Auto re-arm stream whenever connection reconnects if user was streaming
+  useEffect(() => {
+    if (connected && isStreamingRef.current) {
+      console.log('[AudioRelay] WebSocket connected, re-arming PC audio stream...');
+      try {
+        send({ type: 'start_pc_audio_stream' });
+      } catch (_) {}
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    }
+  }, [connected, send]);
+
   // Handle incoming PCM buffer from server
   const handlePcmChunk = useCallback((arrayBuffer) => {
     if (!isStreamingRef.current || !audioCtxRef.current || !gainNodeRef.current) {
       return;
     }
 
+    // Auto resume if suspended without blocking the current chunk
     if (audioCtxRef.current.state === 'suspended') {
-      try { audioCtxRef.current.resume(); } catch (_) {}
-      return;
+      audioCtxRef.current.resume().catch(() => {});
     }
 
     // Skip JPEG frames from camera (start with 0xFF, 0xD8)
@@ -168,10 +226,14 @@ export function usePcAudioRelay({ send, registerListener, onHaptic }) {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      clearInterval(heartbeatTimerRef.current);
       if (isStreamingRef.current) {
         try {
           send({ type: 'stop_pc_audio_stream' });
         } catch (_) {}
+      }
+      if (keepAliveOscRef.current) {
+        try { keepAliveOscRef.current.stop(); } catch (_) {}
       }
       if (audioCtxRef.current) {
         try { audioCtxRef.current.close(); } catch (_) {}

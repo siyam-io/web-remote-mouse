@@ -271,38 +271,59 @@ namespace RemoteMouse {
         static UdpClient _udp;
         static IAudioClient _audioClient;
         static IAudioCaptureClient _captureClient;
+        static int _channels = 2;
 
-        public static void Start(int targetPort = 50006) {
-            if (_running) return;
+        static bool InitAudioClient() {
             try {
+                if (_audioClient != null) {
+                    try { _audioClient.Stop(); } catch {}
+                    _audioClient = null;
+                }
+                _captureClient = null;
+
                 IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 IMMDevice device;
-                if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null) return;
+                if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null) return false;
 
                 Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
                 object clientObj;
-                if (device.Activate(ref IID_IAudioClient, 1, IntPtr.Zero, out clientObj) != 0 || clientObj == null) return;
+                if (device.Activate(ref IID_IAudioClient, 1, IntPtr.Zero, out clientObj) != 0 || clientObj == null) return false;
 
                 _audioClient = (IAudioClient)clientObj;
                 IntPtr pFormat;
-                if (_audioClient.GetMixFormat(out pFormat) != 0 || pFormat == IntPtr.Zero) return;
+                if (_audioClient.GetMixFormat(out pFormat) != 0 || pFormat == IntPtr.Zero) return false;
 
                 LiveAudioReceiver.WAVEFORMATEX fmt = (LiveAudioReceiver.WAVEFORMATEX)Marshal.PtrToStructure(pFormat, typeof(LiveAudioReceiver.WAVEFORMATEX));
-                int nChannels = fmt.nChannels;
+                _channels = fmt.nChannels > 0 ? fmt.nChannels : 2;
 
                 Guid emptySession = Guid.Empty;
-                if (_audioClient.Initialize(0, 0x00020000 /* LOOPBACK */, 10000000 /* 1s */, 0, pFormat, ref emptySession) != 0) return;
+                if (_audioClient.Initialize(0, 0x00020000 /* LOOPBACK */, 10000000 /* 1s */, 0, pFormat, ref emptySession) != 0) return false;
 
                 Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
                 object captureObj;
-                if (_audioClient.GetService(ref IID_IAudioCaptureClient, out captureObj) != 0 || captureObj == null) return;
+                if (_audioClient.GetService(ref IID_IAudioCaptureClient, out captureObj) != 0 || captureObj == null) return false;
                 _captureClient = (IAudioCaptureClient)captureObj;
 
-                _udp = new UdpClient();
-                IPEndPoint destEp = new IPEndPoint(IPAddress.Loopback, targetPort);
-
                 _audioClient.Start();
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        public static void Start(int targetPort = 50006) {
+            if (_running && _thread != null && _thread.IsAlive) return;
+            Stop();
+
+            try {
                 _running = true;
+                InitAudioClient();
+
+                try {
+                    if (_udp == null) _udp = new UdpClient();
+                } catch {}
+
+                IPEndPoint destEp = new IPEndPoint(IPAddress.Loopback, targetPort);
 
                 _thread = new Thread(() => {
                     uint packetSize;
@@ -310,17 +331,31 @@ namespace RemoteMouse {
                     uint numFrames;
                     int flags;
                     ulong devPos, qpcPos;
-                    float[] floatBuf = new float[4096 * nChannels];
+                    float[] floatBuf = new float[4096 * Math.Max(2, _channels)];
                     byte[] pcmBuf = new byte[4096 * 2];
+                    byte[] silenceHeartbeat = new byte[480 * 2]; // 480 samples = 10ms of zeroes
+                    DateTime lastPacketTime = DateTime.UtcNow;
 
                     while (_running) {
                         try {
                             Thread.Sleep(20);
-                            while (_captureClient.GetNextPacketSize(out packetSize) == 0 && packetSize > 0) {
+
+                            if (_captureClient == null || _audioClient == null) {
+                                if (!InitAudioClient()) {
+                                    Thread.Sleep(200);
+                                    continue;
+                                }
+                            }
+
+                            bool hadPackets = false;
+                            while (_running && _captureClient != null && _captureClient.GetNextPacketSize(out packetSize) == 0 && packetSize > 0) {
                                 if (_captureClient.GetBuffer(out pData, out numFrames, out flags, out devPos, out qpcPos) == 0) {
                                     if (numFrames > 0 && pData != IntPtr.Zero) {
+                                        hadPackets = true;
+                                        lastPacketTime = DateTime.UtcNow;
                                         bool isSilent = (flags & 2) != 0;
-                                        int totalSamples = (int)(numFrames * nChannels);
+                                        int ch = Math.Max(1, _channels);
+                                        int totalSamples = (int)(numFrames * ch);
                                         if (floatBuf.Length < totalSamples) floatBuf = new float[totalSamples];
                                         if (pcmBuf.Length < numFrames * 2) pcmBuf = new byte[numFrames * 2];
 
@@ -329,19 +364,35 @@ namespace RemoteMouse {
                                         } else {
                                             Marshal.Copy(pData, floatBuf, 0, totalSamples);
                                             for (int i = 0; i < numFrames; i++) {
-                                                float sample = nChannels > 1 ? (floatBuf[i * nChannels] + floatBuf[i * nChannels + 1]) * 0.5f : floatBuf[i];
+                                                float sample = ch > 1 ? (floatBuf[i * ch] + floatBuf[i * ch + 1]) * 0.5f : floatBuf[i];
                                                 short s = (short)Math.Max(-32768, Math.Min(32767, (int)(sample * 32767f)));
                                                 pcmBuf[i * 2] = (byte)(s & 0xFF);
                                                 pcmBuf[i * 2 + 1] = (byte)((s >> 8) & 0xFF);
                                             }
                                         }
-                                        _udp.Send(pcmBuf, (int)(numFrames * 2), destEp);
+
+                                        if (_udp != null) {
+                                            _udp.Send(pcmBuf, (int)(numFrames * 2), destEp);
+                                        }
                                     }
                                     _captureClient.ReleaseBuffer(numFrames);
                                 }
                             }
-                        } catch {
-                            break;
+
+                            // Keep-alive heartbeat: if PC has been silent for >= 250ms, send a tiny silent frame
+                            // so phone browser AudioContext and WebSocket do not sleep or drop connection!
+                            if (!hadPackets && (DateTime.UtcNow - lastPacketTime).TotalMilliseconds >= 250) {
+                                lastPacketTime = DateTime.UtcNow;
+                                if (_udp != null) {
+                                    try {
+                                        _udp.Send(silenceHeartbeat, silenceHeartbeat.Length, destEp);
+                                    } catch {}
+                                }
+                            }
+                        } catch (Exception) {
+                            // Do NOT break! A temporary glitch or device change will auto-recover
+                            Thread.Sleep(100);
+                            try { InitAudioClient(); } catch {}
                         }
                     }
                 }) { IsBackground = true };
@@ -352,7 +403,10 @@ namespace RemoteMouse {
         public static void Stop() {
             _running = false;
             try { if (_audioClient != null) _audioClient.Stop(); } catch {}
+            _audioClient = null;
+            _captureClient = null;
             try { if (_udp != null) _udp.Close(); } catch {}
+            _udp = null;
         }
     }
 

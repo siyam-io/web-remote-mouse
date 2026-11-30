@@ -52,6 +52,7 @@ export function AudioHubOverlay({
 
   const micAudioCtxRef = useRef(null);
   const micMediaStreamRef = useRef(null);
+  const micSourceRef = useRef(null);
   const micProcessorRef = useRef(null);
   const micGainRef = useRef(1.4);
 
@@ -96,6 +97,10 @@ export function AudioHubOverlay({
       try { micProcessorRef.current.disconnect(); } catch (_) {}
       micProcessorRef.current = null;
     }
+    if (micSourceRef.current) {
+      try { micSourceRef.current.disconnect(); } catch (_) {}
+      micSourceRef.current = null;
+    }
     if (micAudioCtxRef.current) {
       try { micAudioCtxRef.current.close(); } catch (_) {}
       micAudioCtxRef.current = null;
@@ -133,6 +138,7 @@ export function AudioHubOverlay({
       micAudioCtxRef.current = audioCtx;
 
       const source = audioCtx.createMediaStreamSource(stream);
+      micSourceRef.current = source;
       const processor = audioCtx.createScriptProcessor(2048, 1, 1);
       micProcessorRef.current = processor;
 

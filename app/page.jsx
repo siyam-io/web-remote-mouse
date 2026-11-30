@@ -38,7 +38,8 @@ export default function RemoteMousePage() {
   } = usePcAudioRelay({
     send,
     registerListener,
-    onHaptic: triggerHaptic
+    onHaptic: triggerHaptic,
+    connected
   });
 
   // Audio Hub (Send Audio + AudioRelay) Overlay States

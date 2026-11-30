@@ -67,6 +67,10 @@ udpLoopbackSocket.on('message', (pcmBuffer) => {
   // 2. Broadcast to active WebSocket AudioRelay listeners (Phone wireless headphones)
   for (const client of wss.clients) {
     if (client.readyState === 1 /* OPEN */ && client.isAudioRelayListener) {
+      if (client.bufferedAmount > 32768) {
+        // Drop packet if client buffer is congested to prevent WebSocket disconnect
+        continue;
+      }
       try {
         client.send(pcmBuffer, { binary: true });
       } catch (_) {}
@@ -347,6 +351,11 @@ wss.on('connection', (ws, req) => {
           ws.isAudioRelayListener = true;
           sendNativeCommand('loopback start');
           ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: true }));
+          break;
+        }
+
+        case 'pc_audio_heartbeat': {
+          ws.isAudioRelayListener = true;
           break;
         }
 
