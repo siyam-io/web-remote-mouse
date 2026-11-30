@@ -278,3 +278,33 @@ html, body {
   background: rgba(255, 255, 255, 0.18);
   border-radius: 4px;
 }
+
+/* Touch-friendly range slider inputs (essential on mobile screens) */
+input[type="range"] {
+  touch-action: pan-x !important;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-cyan);
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.7);
+  border: 2px solid #ffffff;
+  cursor: pointer;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-cyan);
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.7);
+  border: 2px solid #ffffff;
+  cursor: pointer;
+}

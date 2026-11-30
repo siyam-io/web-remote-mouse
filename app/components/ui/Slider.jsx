@@ -31,8 +31,9 @@ export function Slider({
           width: '100%',
           accentColor: accentColor,
           cursor: 'pointer',
-          height: '6px',
-          borderRadius: '3px'
+          height: '24px',
+          touchAction: 'pan-x',
+          background: 'transparent'
         }}
       />
     </div>

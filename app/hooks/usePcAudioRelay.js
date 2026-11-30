@@ -8,7 +8,6 @@ export function usePcAudioRelay({ send, registerListener, onHaptic, connected })
 
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
-  const compressorRef = useRef(null);
   const keepAliveOscRef = useRef(null);
   const keepAliveGainRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
@@ -28,8 +27,13 @@ export function usePcAudioRelay({ send, registerListener, onHaptic, connected })
     setVolumeState(clamped);
     volumeRef.current = clamped;
 
-    if (gainNodeRef.current && audioCtxRef.current) {
-      gainNodeRef.current.gain.setValueAtTime(clamped / 100, audioCtxRef.current.currentTime);
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = clamped === 0 ? 0 : 1;
+      if (audioCtxRef.current) {
+        try {
+          gainNodeRef.current.gain.setValueAtTime(clamped === 0 ? 0 : 1, audioCtxRef.current.currentTime);
+        } catch (_) {}
+      }
     }
   }, []);
 
@@ -77,30 +81,19 @@ export function usePcAudioRelay({ send, registerListener, onHaptic, connected })
 
       if (!gainNodeRef.current) {
         const gainNode = audioCtxRef.current.createGain();
-        gainNode.gain.setValueAtTime(volumeRef.current / 100, audioCtxRef.current.currentTime);
+        gainNode.gain.value = volumeRef.current === 0 ? 0 : 1;
         gainNodeRef.current = gainNode;
 
-        // Dynamics compressor to prevent distortion or clipping on high boost
-        const compressor = audioCtxRef.current.createDynamicsCompressor();
-        compressor.threshold.setValueAtTime(-3, audioCtxRef.current.currentTime);
-        compressor.knee.setValueAtTime(6, audioCtxRef.current.currentTime);
-        compressor.ratio.setValueAtTime(16, audioCtxRef.current.currentTime);
-        compressor.attack.setValueAtTime(0.003, audioCtxRef.current.currentTime);
-        compressor.release.setValueAtTime(0.08, audioCtxRef.current.currentTime);
-        compressorRef.current = compressor;
-
-        gainNode.connect(compressor);
-        compressor.connect(audioCtxRef.current.destination);
+        // Connect directly to destination without any restrictive compressor
+        // that suppresses or squashes preamp volume boost!
+        gainNode.connect(audioCtxRef.current.destination);
       }
 
       // Mobile sleep prevention: start an inaudible continuous keep-alive oscillator
-      // This tells mobile iOS/Android that audio is continuously active, preventing the OS
-      // from putting the browser audio thread or tab to sleep during silence on the PC!
       if (!keepAliveOscRef.current) {
         try {
           const osc = audioCtxRef.current.createOscillator();
           const oscGain = audioCtxRef.current.createGain();
-          // Amplitude so low it is completely silent (0.000001), but active in the audio graph
           oscGain.gain.setValueAtTime(0.000001, audioCtxRef.current.currentTime);
           osc.connect(oscGain);
           oscGain.connect(audioCtxRef.current.destination);
@@ -184,9 +177,27 @@ export function usePcAudioRelay({ send, registerListener, onHaptic, connected })
     const int16 = new Int16Array(arrayBuffer, 0, byteLen / 2);
     if (int16.length === 0) return;
 
+    const currentVol = volumeRef.current;
+    const mult = currentVol / 100;
     const floatData = new Float32Array(int16.length);
-    for (let i = 0; i < int16.length; i++) {
-      floatData[i] = int16[i] / 32768.0;
+
+    if (mult === 0) {
+      floatData.fill(0);
+    } else if (mult <= 1.0) {
+      // Linear clean volume attenuation below 100%
+      for (let i = 0; i < int16.length; i++) {
+        floatData[i] = (int16[i] / 32768.0) * mult;
+      }
+    } else {
+      // PREAMP VOLUME BOOSTER (100% - 600%):
+      // Uses Hyperbolic Tangent (tanh) analog tape soft-saturation curve:
+      // 1. Amplifies quiet dialogue and audio by full multiplier (up to 5x-6x louder!)
+      // 2. Smoothly curves loud peaks as they approach 1.0 without harsh digital clipping or crackle
+      // 3. Audio stays crystal clear while being MASSIVELY louder on phone speakers!
+      for (let i = 0; i < int16.length; i++) {
+        const x = (int16[i] / 32768.0) * mult;
+        floatData[i] = Math.tanh(x);
+      }
     }
 
     const audioBuffer = audioCtxRef.current.createBuffer(1, floatData.length, 48000);

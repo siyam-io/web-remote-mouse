@@ -127,11 +127,9 @@ export function AudioBanner({
           onChange={(e) => setVolume(Number(e.target.value))}
           style={{
             flex: 1,
-            height: '5px',
-            WebkitAppearance: 'none',
-            appearance: 'none',
-            background: `linear-gradient(to right, var(--accent-cyan) 0%, var(--accent-cyan) ${(volume / 500) * 100}%, rgba(255, 255, 255, 0.15) ${(volume / 500) * 100}%, rgba(255, 255, 255, 0.15) 100%)`,
-            borderRadius: '3px',
+            height: '28px',
+            touchAction: 'pan-x',
+            background: 'transparent',
             outline: 'none',
             cursor: 'pointer'
           }}
