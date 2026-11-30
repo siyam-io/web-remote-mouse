@@ -352,6 +352,16 @@ wss.on('connection', (ws, req) => {
 
         case 'stop_pc_audio_stream': {
           ws.isAudioRelayListener = false;
+          let hasActiveListener = false;
+          for (const c of wss.clients) {
+            if (c !== ws && c.readyState === 1 && c.isAudioRelayListener) {
+              hasActiveListener = true;
+              break;
+            }
+          }
+          if (!hasActiveListener && audioHttpClients.size === 0) {
+            sendNativeCommand('loopback stop');
+          }
           ws.send(JSON.stringify({ type: 'pc_audio_stream_status', streaming: false }));
           break;
         }
@@ -362,6 +372,16 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     ws.isCameraViewer = false;
     ws.isAudioRelayListener = false;
+    let hasActiveListener = false;
+    for (const c of wss.clients) {
+      if (c !== ws && c.readyState === 1 && c.isAudioRelayListener) {
+        hasActiveListener = true;
+        break;
+      }
+    }
+    if (!hasActiveListener && audioHttpClients.size === 0) {
+      sendNativeCommand('loopback stop');
+    }
   });
 });
 

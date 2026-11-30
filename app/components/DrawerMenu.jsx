@@ -10,7 +10,8 @@ import {
   SkipBack,
   Tv,
   SlidersHorizontal,
-  Vibrate
+  Mic,
+  Headphones
 } from 'lucide-react';
 import { TabGroup } from './ui/TabGroup';
 import { Button } from './ui/Button';
@@ -27,7 +28,14 @@ export function DrawerMenu({
   sensitivity,
   setSensitivity,
   scrollSensitivity,
-  setScrollSensitivity
+  setScrollSensitivity,
+  isSendingAudio,
+  onOpenSendAudio,
+  isRelayStreaming,
+  onToggleAudioRelay,
+  onOpenAudioRelay,
+  relayVolume = 100,
+  setRelayVolume
 }) {
   const [activeTab, setActiveTab] = useState('media');
   const { hapticEnabled, toggleHaptic, hapticIntensity, setHapticIntensity, triggerHaptic } = useHaptics();
@@ -86,14 +94,16 @@ export function DrawerMenu({
           />
         </div>
 
-        {/* TAB 1: Media Controls */}
+        {/* TAB 1: Media & Audio Hub Controls */}
         {activeTab === 'media' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* Playback Controls */}
             <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '16px' }}>
               <Button
                 onClick={() => send({ type: 'media_control', action: 'prev' })}
                 onHaptic={triggerHaptic}
                 variant="circular"
+                title="Previous Track / Slide / Video"
               >
                 <SkipBack size={18} />
               </Button>
@@ -103,6 +113,7 @@ export function DrawerMenu({
                 onHaptic={triggerHaptic}
                 variant="circular"
                 style={{ width: '60px', height: '60px', borderColor: 'var(--accent-cyan)' }}
+                title="Play / Pause"
               >
                 <Play size={22} fill="currentColor" />
               </Button>
@@ -111,11 +122,13 @@ export function DrawerMenu({
                 onClick={() => send({ type: 'media_control', action: 'next' })}
                 onHaptic={triggerHaptic}
                 variant="circular"
+                title="Next Track / Slide / Video"
               >
                 <SkipForward size={18} />
               </Button>
             </div>
 
+            {/* Volume Buttons */}
             <div style={{ display: 'flex', gap: '8px' }}>
               <Button
                 onClick={() => send({ type: 'media_control', action: 'voldown' })}
@@ -141,6 +154,95 @@ export function DrawerMenu({
               >
                 <Volume2 size={16} /> Vol +
               </Button>
+            </div>
+
+            <Divider margin="6px 0" />
+
+            {/* Audio Hub (Send Audio & AudioRelay) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text variant="caption" color="muted">Audio Hub & PC Streaming</Text>
+                {isRelayStreaming && (
+                  <span style={{ fontSize: '10px', color: 'var(--accent-cyan)', fontWeight: 600 }}>
+                    PC Audio: Streaming Live
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <Button
+                  onClick={onOpenSendAudio}
+                  onHaptic={triggerHaptic}
+                  variant={isSendingAudio ? 'danger' : 'default'}
+                  size="md"
+                  style={{ gap: '6px' }}
+                >
+                  <Mic size={15} />
+                  <span>{isSendingAudio ? 'Live Mic' : 'Send Audio'}</span>
+                </Button>
+                <Button
+                  onClick={onToggleAudioRelay || onOpenAudioRelay}
+                  onHaptic={triggerHaptic}
+                  variant={isRelayStreaming ? 'accent' : 'default'}
+                  size="md"
+                  style={{ gap: '6px' }}
+                >
+                  <Headphones size={15} />
+                  <span>{isRelayStreaming ? 'Stop Audio' : 'AudioRelay'}</span>
+                </Button>
+              </div>
+
+              {/* Active AudioRelay Volume Strip when streaming */}
+              {isRelayStreaming && (
+                <div style={{
+                  background: 'rgba(0, 229, 255, 0.08)',
+                  border: '1px solid rgba(0, 229, 255, 0.25)',
+                  borderRadius: '12px',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  marginTop: '4px'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                      Phone Volume / Boost:
+                    </span>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-cyan)' }}>
+                      {relayVolume}%
+                    </span>
+                  </div>
+                  <Slider
+                    value={relayVolume}
+                    onChange={setRelayVolume}
+                    min={0}
+                    max={500}
+                    step={5}
+                    unit="%"
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginTop: '2px' }}>
+                    {[100, 200, 500].map((val) => (
+                      <button
+                        key={val}
+                        onClick={() => {
+                          if (setRelayVolume) setRelayVolume(val);
+                          triggerHaptic(15);
+                        }}
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '6px',
+                          fontSize: '10px',
+                          background: relayVolume === val ? 'var(--accent-cyan)' : 'rgba(255, 255, 255, 0.08)',
+                          color: relayVolume === val ? '#000' : 'var(--text-secondary)',
+                          border: 'none',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {val}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

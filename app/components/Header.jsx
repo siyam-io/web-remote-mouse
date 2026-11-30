@@ -1,5 +1,5 @@
 'use client';
-import { Mic, Menu, Keyboard, MousePointer, Camera } from 'lucide-react';
+import { Mic, Headphones, Menu, Keyboard, MousePointer, Camera } from 'lucide-react';
 import { ConnectionStatus } from './molecules/ConnectionStatus';
 import { IconButton } from './ui/IconButton';
 
@@ -8,8 +8,11 @@ export function Header({
   connecting,
   pcName,
   latency,
-  isMicActive,
-  onToggleMic,
+  isSendingAudio,
+  onOpenSendAudio,
+  isRelayStreaming,
+  onOpenAudioRelay,
+  onToggleAudioRelay,
   isCamActive,
   onToggleCam,
   onToggleKeyboard,
@@ -31,21 +34,33 @@ export function Header({
       {/* Responsive Center: Brand Indicator */}
       <div className="header-brand-slot">
         <MousePointer size={15} color="var(--accent-cyan)" />
-        <span className="brand-text">Remote Mouse</span>
+        <span className="brand-text">Remote</span>
       </div>
 
       {/* Responsive Right: Quick Action Controls */}
       <div className="header-actions-slot">
-        {/* Direct PC Mic Button */}
+        {/* Send Audio (Phone Mic -> PC) Button */}
         <IconButton
           icon={Mic}
-          onClick={onToggleMic}
+          onClick={onOpenSendAudio}
           onHaptic={onHaptic}
           hapticPattern={20}
-          variant={isMicActive ? 'danger' : 'default'}
-          active={isMicActive}
+          variant={isSendingAudio ? 'danger' : 'default'}
+          active={isSendingAudio}
           size="sm"
-          title="Direct PC Mic"
+          title="Send Audio (Phone Mic to PC)"
+        />
+
+        {/* AudioRelay (PC Audio -> Phone Headphones) Button */}
+        <IconButton
+          icon={Headphones}
+          onClick={onToggleAudioRelay || onOpenAudioRelay}
+          onHaptic={onHaptic}
+          hapticPattern={20}
+          variant={isRelayStreaming ? 'accent' : 'default'}
+          active={isRelayStreaming}
+          size="sm"
+          title={isRelayStreaming ? "PC Audio Streaming Live (Tap to Stop)" : "Listen to PC Sound on Phone (AudioRelay)"}
         />
 
         {/* Meeting Camera Button */}
